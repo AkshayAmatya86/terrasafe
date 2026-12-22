@@ -52,4 +52,4 @@ Optional settings: copy `server/.env.example` to `server/.env`. If the backend i
 GitHub Pages hosts only the frontend. There it calls Open-Meteo directly, as it does whenever the backend is unreachable.
 
 ## AI Assistance
-Developed and iterated with **Google AI Studio** and **Gemini** (AI assistant) for layout/architecture prompting, documentation, and workflow assistance.
+Developed and iterated with **Google AI Studio**,**Gemini** and **Claude** (AI assistant) for layout/architecture prompting, documentation, and workflow assistance.
