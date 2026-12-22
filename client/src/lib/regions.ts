@@ -1,0 +1,206 @@
+import { GeoLocation } from './types';
+
+/**
+ * Exact 4x3 Web Mercator tile window at zoom 7 covering 100% of Nepal
+ * (approx. 78.75°E–90.00°E, 24.53°N–31.95°N — Far West Mahakali to East Mechi,
+ *  Terai plains to the full Himalayan crest including Annapurna, Langtang, and Everest).
+ */
+export const NEPAL_WHOLE_MAP: GeoLocation = {
+  id: 'nepal-full',
+  name: 'All of Nepal',
+  region: 'Federal Democratic Republic of Nepal',
+  lat: 28.3949,
+  lon: 84.124,
+  zoom: 7,
+  tileWindow: {
+    zoom: 7,
+    xMin: 92,
+    yMin: 52,
+    cols: 4,
+    rows: 3,
+  },
+  summary: 'Full national 3D satellite relief from Terai floodplains to the Himalayas.',
+  archetype: 'nepal',
+  baseElevationM: 70,
+  reliefM: 8778,
+  // Default evacuee start near central Terai / Chitwan floodplain corridor
+  defaultStartUv: { u: 0.51, v: 0.57 },
+  presetShelters: [
+    {
+      id: 'ktm-hub',
+      name: 'Kathmandu Staging Hub',
+      kind: 'Helipad Zone',
+      lat: 27.6966,
+      lon: 85.3591,
+      capacity: 4200,
+    },
+    {
+      id: 'pokhara-hub',
+      name: 'Pokhara Rescue Base',
+      kind: 'Medical Station',
+      lat: 28.2096,
+      lon: 83.9856,
+      capacity: 3100,
+    },
+    {
+      id: 'dharan-hub',
+      name: 'Dharan Hill Shelter',
+      kind: 'Ridge Shelter',
+      lat: 26.8125,
+      lon: 87.2836,
+      capacity: 2200,
+    },
+    {
+      id: 'surkhet-hub',
+      name: 'Surkhet Valley Hub',
+      kind: 'Assembly Plateau',
+      lat: 28.6001,
+      lon: 81.6167,
+      capacity: 1950,
+    },
+    {
+      id: 'dadeldhura-hub',
+      name: 'Dadeldhura Ridge Post',
+      kind: 'Ridge Shelter',
+      lat: 29.2984,
+      lon: 80.5806,
+      capacity: 1400,
+    },
+  ],
+};
+
+/**
+ * Exact user-supplied Kathmandu Valley flat road map (1270 x 507 px, ratio 2.5049)
+ * featuring Nagarjun Forest Reserve, Swayambhu Mahachaitya, Kathmandu, Buddha Stupa,
+ * Chandragiri, Kirtipur, TIA runway, New Baneshwor, Koteshwor, and Madhyapur Thimi.
+ */
+export const KATHMANDU_LALITPUR: GeoLocation = {
+  id: 'ktm-lalitpur',
+  name: 'Kathmandu Valley',
+  region: 'Kathmandu · Lalitpur · Bhaktapur',
+  lat: 27.705,
+  lon: 85.308,
+  zoom: 12,
+  mapImageSrc: '/assets/aistudio/Screenshot_2026-12-20_143513_13cce82d.png',
+  mapImageAspect: 1270 / 507,
+  bounds: {
+    north: 27.764,
+    south: 27.648,
+    west: 85.152,
+    east: 85.442,
+  },
+  summary: 'Flat street map with live computer-clock day & night cycle.',
+  archetype: 'valley',
+  baseElevationM: 1280,
+  reliefM: 1120,
+  // Flood-prone Kalimati / Bishnumati crossing inside the Ring Road
+  defaultStartUv: { u: 0.460, v: 0.655 },
+  presetShelters: [
+    {
+      id: 'swayambhu-hub',
+      name: 'Swayambhu Ridge Shelter',
+      kind: 'Ridge Shelter',
+      lat: 27.7149,
+      lon: 85.2903,
+      capacity: 2600,
+      u: 0.468,
+      v: 0.495,
+    },
+    {
+      id: 'tia-hub',
+      name: 'TIA Helipad Staging',
+      kind: 'Helipad Zone',
+      lat: 27.6966,
+      lon: 85.3591,
+      capacity: 4200,
+      u: 0.728,
+      v: 0.660,
+    },
+    {
+      id: 'boudha-hub',
+      name: 'Buddha Stupa Assembly',
+      kind: 'Assembly Plateau',
+      lat: 27.7215,
+      lon: 85.3620,
+      capacity: 3100,
+      u: 0.752,
+      v: 0.405,
+    },
+    {
+      id: 'kirtipur-hub',
+      name: 'Kirtipur High Ground',
+      kind: 'Ridge Shelter',
+      lat: 27.6782,
+      lon: 85.2775,
+      capacity: 2400,
+      u: 0.430,
+      v: 0.910,
+    },
+    {
+      id: 'chandragiri-hub',
+      name: 'Chandragiri Safe Post',
+      kind: 'Ridge Shelter',
+      lat: 27.6939,
+      lon: 85.2030,
+      capacity: 1950,
+      u: 0.195,
+      v: 0.770,
+    },
+    {
+      id: 'thimi-hub',
+      name: 'Madhyapur Thimi Hub',
+      kind: 'Medical Station',
+      lat: 27.6805,
+      lon: 85.3875,
+      capacity: 2200,
+      u: 0.858,
+      v: 0.840,
+    },
+  ],
+};
+
+export const PRESET_LOCATIONS: GeoLocation[] = [
+  KATHMANDU_LALITPUR,
+  NEPAL_WHOLE_MAP,
+  {
+    id: 'pokhara',
+    name: 'Pokhara & Annapurna',
+    region: 'Gandaki, Nepal',
+    lat: 28.2669,
+    lon: 83.9685,
+    zoom: 10,
+    summary: 'Lake basin beneath steep Annapurna massif and Seti gorge.',
+    archetype: 'alpine',
+    baseElevationM: 820,
+    reliefM: 4200,
+    defaultStartUv: { u: 0.48, v: 0.62 },
+  },
+  {
+    id: 'rainier',
+    name: 'Mt. Rainier',
+    region: 'Washington, USA',
+    lat: 46.8523,
+    lon: -121.7603,
+    zoom: 11,
+    summary: 'Glacial stratovolcano with steep lahar and runoff corridors.',
+    archetype: 'volcano',
+    baseElevationM: 1180,
+    reliefM: 2950,
+    defaultStartUv: { u: 0.36, v: 0.68 },
+  },
+  {
+    id: 'zermatt',
+    name: 'Zermatt Valley',
+    region: 'Valais, Switzerland',
+    lat: 46.0207,
+    lon: 7.7491,
+    zoom: 12,
+    summary: 'High-relief alpine gorge prone to rockfall and snowmelt surge.',
+    archetype: 'alpine',
+    baseElevationM: 1580,
+    reliefM: 1920,
+    defaultStartUv: { u: 0.52, v: 0.62 },
+  },
+];
+
+export const DEFAULT_LOCATION = KATHMANDU_LALITPUR;

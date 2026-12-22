@@ -1,0 +1,173 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+@theme {
+  --font-display: "Bricolage Grotesque", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    width: 100%;
+    overflow-x: hidden;
+    font-family: var(--font-sans);
+    background-color: #070b12;
+    color: #f1f5f9;
+  }
+
+  button,
+  [role="button"],
+  select,
+  input[type="range"] {
+    cursor: pointer;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid #f59e0b;
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp custom range sliders for terrain & hazard controls */
+input[type="range"].terrasafe-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.28);
+  outline: none;
+}
+
+input[type="range"].terrasafe-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #0c1118;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"].terrasafe-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"].terrasafe-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #f59e0b;
+  border: 2px solid #0c1118;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+/* Thin dark scrollbars for alert lists & forecast drawer */
+.terrasafe-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.terrasafe-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.terrasafe-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.28);
+  border-radius: 9999px;
+}
+
+.terrasafe-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* Expanding concentric crimson danger ripple animation on flat map */
+@keyframes terrasafe-ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.32);
+    opacity: 0.92;
+  }
+  70% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.65);
+    opacity: 0;
+  }
+}
+
+.terrasafe-ripple-ring {
+  animation: terrasafe-ripple 2.1s cubic-bezier(0.16, 0.65, 0.3, 1) infinite;
+}
+
+@keyframes terrasafe-flow-dash {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+.terrasafe-flow-line {
+  animation: terrasafe-flow-dash 1.3s linear infinite;
+}
+
+@keyframes terrasafe-rain-fall {
+  0% {
+    transform: translate3d(0, -10%, 0);
+  }
+  100% {
+    transform: translate3d(-4%, 110%, 0);
+  }
+}
+
+.terrasafe-rain-drop {
+  animation: terrasafe-rain-fall 0.85s linear infinite;
+}
+
+/* Crisp Leaflet flat web-map styling integrated with command UI */
+.leaflet-container {
+  font-family: var(--font-sans);
+  background: #e9eef3;
+}
+
+.leaflet-tooltip.nhwc-tooltip {
+  background: rgba(11, 18, 32, 0.96);
+  color: #f1f5f9;
+  border: 1px solid rgba(71, 85, 105, 0.85);
+  border-radius: 8px;
+  padding: 6px 9px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.leaflet-tooltip.nhwc-tooltip::before {
+  border-top-color: rgba(11, 18, 32, 0.96);
+}
+
+.nhwc-station-marker {
+  background: transparent;
+  border: none;
+}
+
+.leaflet-control-attribution {
+  font-size: 9.5px !important;
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: #334155 !important;
+  padding: 1px 5px !important;
+}
+

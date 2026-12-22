@@ -1,0 +1,6 @@
+{
+  "name": "Terrasafe",
+  "description": "3D satellite terrain simulator with live weather forecasts, severe storm, landslide, and flood alerts, and terrain-aware safe evacuation routing.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
