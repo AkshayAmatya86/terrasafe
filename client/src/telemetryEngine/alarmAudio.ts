@@ -64,8 +64,22 @@ export function playAlarmTone(severity: 'watch' | 'warning' | 'danger'): void {
   }
 }
 
+let swRegistration: ServiceWorkerRegistration | null = null;
+
+export async function registerAlertServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  if (swRegistration) return swRegistration;
+  try {
+    swRegistration = await navigator.serviceWorker.register('/sw.js');
+    return swRegistration;
+  } catch {
+    return null;
+  }
+}
+
 export async function requestBrowserNotificationPermission(): Promise<NotificationPermission | 'unsupported'> {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  void registerAlertServiceWorker();
   if (Notification.permission === 'granted') return 'granted';
   try {
     return await Notification.requestPermission();
@@ -74,13 +88,22 @@ export async function requestBrowserNotificationPermission(): Promise<Notificati
   }
 }
 
-export function sendBrowserAlertNotification(title: string, body: string): boolean {
+export function sendBrowserAlertNotification(title: string, body: string, tag = 'nepal-hydro-command'): boolean {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;
   try {
+    if (swRegistration && 'showNotification' in swRegistration) {
+      void swRegistration.showNotification(title, {
+        body,
+        tag,
+        requireInteraction: true,
+        data: { url: '/' },
+      });
+      return true;
+    }
     new Notification(title, {
       body,
-      tag: 'nepal-hydro-command',
+      tag,
       requireInteraction: false,
     });
     return true;

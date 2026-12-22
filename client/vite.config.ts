@@ -14,7 +14,7 @@ export default defineConfig(() => {
       // in production builds. Do not remove.
       {
         name: 'copy-unbundled-src-assets',
-        apply: 'build',
+        apply: 'build' as const,
         closeBundle(error?: Error): void {
           if (error) {
             return;
@@ -40,6 +40,9 @@ export default defineConfig(() => {
       },
     },
     server: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
       // Forward API calls to the backend during development
       proxy: { '/api': process.env.API_PROXY_TARGET ?? 'http://localhost:4000' },
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

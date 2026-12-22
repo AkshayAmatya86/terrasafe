@@ -1,9 +1,16 @@
 import { apiFetch } from '../lib/api';
 import { decodeWmoCode } from '../lib/weatherApi';
 import {
+  AiForecast5to10MinResult,
+  ApproachingHazardAlert,
   DailyForecastPoint,
   GaugeStationSeed,
+  HazardKind,
   HourlyWeatherPoint,
+  LiveDisasterEvent,
+  SafePointInfo,
+  SafePointRouteResult,
+  ServerAiLiveState,
   StationTelemetry,
   WeatherTelemetry,
 } from './types';
@@ -270,8 +277,8 @@ export async function fetchRiverGaugeFeed(
     try {
       const url =
         `https://api.open-meteo.com/v1/forecast?latitude=${wxLats}&longitude=${wxLons}` +
-        `&current=temperature_2m,precipitation,rain,wind_speed_10m,relative_humidity_2m` +
-        `&timezone=Asia%2FKathmandu`;
+        `&current=temperature_2m,apparent_temperature,precipitation,rain,wind_speed_10m,relative_humidity_2m,pressure_msl` +
+        `&hourly=precipitation_probability&forecast_hours=2&timezone=Asia%2FKathmandu`;
       const res = await apiFetch(url, controller.signal);
       if (!res.ok) throw new Error(`WX HTTP ${res.status}`);
       const payload = await res.json();
@@ -284,12 +291,18 @@ export async function fetchRiverGaugeFeed(
         hits++;
 
         const rainVal = Number((cur.precipitation ?? cur.rain ?? 0).toFixed(1));
+        const tempVal = Number((cur.temperature_2m ?? merged[seed.id].temperatureC).toFixed(1));
+        const feelsVal = Number((cur.apparent_temperature ?? tempVal).toFixed(1));
+        const probVal = arr[idx]?.hourly?.precipitation_probability?.[0];
         merged[seed.id] = {
           ...merged[seed.id],
           rainfallMmHr: rainVal,
-          temperatureC: Number((cur.temperature_2m ?? merged[seed.id].temperatureC).toFixed(1)),
+          temperatureC: tempVal,
+          feelsLikeC: feelsVal,
+          precipProbPct: typeof probVal === 'number' ? Math.round(probVal) : undefined,
           windKph: Math.max(0, Math.round(cur.wind_speed_10m ?? merged[seed.id].windKph)),
           humidityPct: Math.min(100, Math.max(10, Math.round(cur.relative_humidity_2m ?? merged[seed.id].humidityPct))),
+          pressureHpa: Math.round(cur.pressure_msl ?? merged[seed.id].pressureHpa ?? 1010),
           rainSource: 'open-meteo',
           updatedIso: nowIso,
         };
@@ -311,4 +324,175 @@ export async function fetchRiverGaugeFeed(
     riverOrigin: riverLiveOk ? 'glofas' : 'fallback',
     rainOrigin: rainLiveOk ? 'open-meteo' : 'fallback',
   };
+}
+
+const API_BASE = (import.meta.env?.VITE_API_BASE_URL ?? '').replace(/\/$/, '');
+
+export async function fetchLiveDisasters(): Promise<{
+  events: LiveDisasterEvent[];
+  source: 'live' | 'fallback';
+  fetchedAtIso: string;
+}> {
+  try {
+    const res = await fetch(`${API_BASE}/api/disasters/live`, {
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as {
+      events: LiveDisasterEvent[];
+      source: 'live' | 'fallback';
+      fetchedAtIso: string;
+    };
+  } catch {
+    return { events: [], source: 'fallback', fetchedAtIso: new Date().toISOString() };
+  }
+}
+
+export async function fetchSafePointRoute(
+  lat: number,
+  lon: number,
+  elevationM: number,
+  hazard: HazardKind,
+): Promise<SafePointRouteResult | null> {
+  try {
+    const q = new URLSearchParams({
+      lat: String(lat),
+      lon: String(lon),
+      elevationM: String(Math.round(elevationM)),
+      hazard,
+    });
+    const res = await fetch(`${API_BASE}/api/safepoints?${q.toString()}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as SafePointRouteResult;
+  } catch {
+    return null;
+  }
+}
+
+export async function evaluateServerProximityAlerts(
+  lat: number,
+  lon: number,
+  elevationM: number,
+  hazards: LiveDisasterEvent[],
+): Promise<{
+  alerts: ApproachingHazardAlert[];
+  nearestSafePoint: SafePointInfo | null;
+  alternatives: SafePointInfo[];
+  route: SafePointRouteResult['route'] | null;
+} | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/alerts/evaluate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lat, lon, elevationM, hazards }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as {
+      alerts: ApproachingHazardAlert[];
+      nearestSafePoint: SafePointInfo | null;
+      alternatives: SafePointInfo[];
+      route: SafePointRouteResult['route'] | null;
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getAlertStreamUrl(
+  clientId: string,
+  lat: number,
+  lon: number,
+  elevationM: number,
+  radiusKm = 180,
+): string {
+  const q = new URLSearchParams({
+    clientId,
+    lat: lat.toFixed(4),
+    lon: lon.toFixed(4),
+    elevationM: String(Math.round(elevationM)),
+    radiusKm: String(radiusKm),
+  });
+  return `${API_BASE}/api/alerts/stream?${q.toString()}`;
+}
+
+export async function upsertAlertSubscription(
+  clientId: string,
+  lat: number,
+  lon: number,
+  elevationM: number,
+  radiusKm = 180,
+): Promise<string | null> {
+  try {
+    const res = await fetch(`${API_BASE}/api/alerts/subscribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ clientId, lat, lon, elevationM, radiusKm }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { clientId?: string };
+    return data.clientId ?? clientId;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchServerAiLiveState(forceRefresh = false): Promise<ServerAiLiveState | null> {
+  try {
+    const res = await fetch(
+      `${API_BASE}/api/ai/live-state${forceRefresh ? '?refresh=1' : ''}`,
+      { signal: AbortSignal.timeout(25000) },
+    );
+    if (!res.ok) return null;
+    return (await res.json()) as ServerAiLiveState;
+  } catch {
+    return null;
+  }
+}
+
+export async function runAiLiveSimulation(params: {
+  prompt?: string;
+  focusLabel?: string;
+  isRainySeason: boolean;
+}): Promise<{ data?: AiForecast5to10MinResult; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/ai/simulate-brief`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(25000),
+    });
+    const json = (await res.json()) as AiForecast5to10MinResult & { error?: string };
+    if (!res.ok) return { error: json.error ?? `AI request failed (${res.status})` };
+    return { data: json };
+  } catch {
+    return { error: 'Could not reach server AI service. Please check server status and try again.' };
+  }
+}
+
+export async function runAiSafePointSearch(params: {
+  query: string;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  placeLabel?: string;
+  hazard: HazardKind;
+  hazards: LiveDisasterEvent[];
+}): Promise<{ data?: SafePointRouteResult; error?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}/api/ai/safepoint-search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+      signal: AbortSignal.timeout(25000),
+    });
+    const json = (await res.json()) as SafePointRouteResult & { error?: string };
+    if (!res.ok) return { error: json.error ?? `AI search failed (${res.status})` };
+    return { data: json };
+  } catch {
+    return { error: 'Could not reach AI safe-point search. Please try again.' };
+  }
 }

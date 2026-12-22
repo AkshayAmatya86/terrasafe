@@ -1,23 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
-import { Minus, Plus, RotateCcw, SunMoon } from 'lucide-react';
+import { Crosshair, Minus, Plus, RotateCcw, Search } from 'lucide-react';
 import {
-  BasinId,
   NEPAL_DISTRICTS,
-  NEPAL_PROVINCES,
   NepalDistrictFeature,
 } from '../data/nepalDistricts';
 import { BASIN_META, NEPAL_RIVERS } from '../data/nepalHydroData';
 import {
+  ActiveHazardZone,
   DistrictRisk,
+  LiveDisasterEvent,
   MapLayerMode,
+  SafePointRouteResult,
   StationTelemetry,
 } from '../telemetryEngine/types';
 import { PROVINCE_COLORS, STATUS_THEME } from '../telemetryEngine/statusTheme';
 import { parseSvgPathToLatLngRings } from './geoConvert';
-import { KathmanduFlatMapPane } from './KathmanduFlatMapPane';
 
-export type FlatMapViewMode = 'nepal-web' | 'kathmandu-flat';
 export type WebBasemapStyle = 'terrain' | 'street';
 
 const BASEMAP_TILES: Record<
@@ -44,14 +43,30 @@ const NEPAL_INITIAL_BOUNDS: L.LatLngBoundsExpression = [
   [30.55, 88.28],
 ];
 
+function escHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 interface NepalInteractiveMapProps {
   stations: StationTelemetry[];
   districtRisks: Record<string, DistrictRisk>;
+  activeZones: ActiveHazardZone[];
   selectedStationId: string;
   selectedDistrictId: string | null;
-  selectedProvinceId: number | 'all';
-  selectedBasin: BasinId | 'all';
   layerMode: MapLayerMode;
+  focusTarget: { lat: number; lon: number; label: string } | null;
+  userOrigin: { lat: number; lon: number; elevationM: number; label: string };
+  safeRoute?: SafePointRouteResult | null;
+  liveDisasters?: LiveDisasterEvent[];
+  isRoutingSafePoint?: boolean;
+  isLocating?: boolean;
+  aiSearchError?: string | null;
+  onLocateMe?: () => void;
+  onAiSafePointSearch?: (query: string) => void;
   onChangeLayerMode: (mode: MapLayerMode) => void;
   onSelectStation: (stationId: string) => void;
   onSelectDistrict: (district: NepalDistrictFeature) => void;
@@ -60,20 +75,26 @@ interface NepalInteractiveMapProps {
 export function NepalInteractiveMap({
   stations,
   districtRisks,
+  activeZones,
   selectedStationId,
   selectedDistrictId,
-  selectedProvinceId,
-  selectedBasin,
   layerMode,
+  focusTarget,
+  userOrigin,
+  safeRoute = null,
+  liveDisasters = [],
+  isRoutingSafePoint = false,
+  isLocating = false,
+  aiSearchError = null,
+  onLocateMe,
+  onAiSafePointSearch,
   onChangeLayerMode,
   onSelectStation,
   onSelectDistrict,
 }: NepalInteractiveMapProps) {
-  const [mapView, setMapView] = useState<FlatMapViewMode>('nepal-web');
   const [basemap, setBasemap] = useState<WebBasemapStyle>('terrain');
-  const [dayNightAuto, setDayNightAuto] = useState(true);
-  const [ktmZoom, setKtmZoom] = useState(1);
-  const [ktmPan, setKtmPan] = useState({ x: 0, y: 0 });
+  const [focusActiveOnly, setFocusActiveOnly] = useState(true);
+  const [aiQuery, setAiQuery] = useState('');
 
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -81,13 +102,14 @@ export function NepalInteractiveMap({
   const districtsLayerRef = useRef<L.LayerGroup | null>(null);
   const riversLayerRef = useRef<L.LayerGroup | null>(null);
   const stationsLayerRef = useRef<L.LayerGroup | null>(null);
+  const hazardsLayerRef = useRef<L.LayerGroup | null>(null);
+  const safeRouteLayerRef = useRef<L.LayerGroup | null>(null);
 
   const onSelectStationRef = useRef(onSelectStation);
   const onSelectDistrictRef = useRef(onSelectDistrict);
   onSelectStationRef.current = onSelectStation;
   onSelectDistrictRef.current = onSelectDistrict;
 
-  // Pre-convert all 77 official Nepal district SVG paths to real Leaflet lat/lon polygon rings once
   const districtPolygons = useMemo(
     () =>
       NEPAL_DISTRICTS.map((dist) => ({
@@ -97,9 +119,9 @@ export function NepalInteractiveMap({
     [],
   );
 
-  // Initialize Leaflet flat web map once when Nepal Web Map mode is active
+  // Initialize Leaflet map centered on Nepal
   useEffect(() => {
-    if (mapView !== 'nepal-web' || !mapContainerRef.current) return;
+    if (!mapContainerRef.current) return;
 
     const map = L.map(mapContainerRef.current, {
       center: NEPAL_CENTER,
@@ -121,6 +143,8 @@ export function NepalInteractiveMap({
     districtsLayerRef.current = L.layerGroup().addTo(map);
     riversLayerRef.current = L.layerGroup().addTo(map);
     stationsLayerRef.current = L.layerGroup().addTo(map);
+    hazardsLayerRef.current = L.layerGroup().addTo(map);
+    safeRouteLayerRef.current = L.layerGroup().addTo(map);
     mapRef.current = map;
 
     const resizeTimer = window.setTimeout(() => map.invalidateSize(), 120);
@@ -133,14 +157,16 @@ export function NepalInteractiveMap({
       districtsLayerRef.current = null;
       riversLayerRef.current = null;
       stationsLayerRef.current = null;
+      hazardsLayerRef.current = null;
+      safeRouteLayerRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapView]);
+  }, []);
 
-  // Swap flat basemap tiles smoothly (Terrain / Street)
+  // Swap basemap tiles (Terrain / Street)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || mapView !== 'nepal-web') return;
+    if (!map) return;
     if (tileLayerRef.current) {
       map.removeLayer(tileLayerRef.current);
     }
@@ -150,322 +176,488 @@ export function NepalInteractiveMap({
       maxZoom: def.maxZoom,
     }).addTo(map);
     tileLayerRef.current.bringToBack();
-  }, [basemap, mapView]);
+  }, [basemap]);
 
-  // Render all 77 Nepal district polygons (crisp translucent overlays so terrain/streets show through)
+  // Smoothly pan when user clicks an active hotspot zone
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusTarget) return;
+    map.flyTo([focusTarget.lat, focusTarget.lon], 10, { duration: 0.7 });
+  }, [focusTarget]);
+
+  // Render all 77 Nepal district polygons (fades calm districts when focusing active zones)
   useEffect(() => {
     const layer = districtsLayerRef.current;
-    if (!layer || mapView !== 'nepal-web') return;
+    if (!layer) return;
     layer.clearLayers();
 
     for (const { dist, rings } of districtPolygons) {
       if (rings.length === 0) continue;
       const risk = districtRisks[dist.id];
       const status = risk?.status ?? 'normal';
+      const coldStatus = risk?.coldStatus ?? 'normal';
+      const landslideStatus = risk?.landslideStatus ?? 'normal';
+      const cycloneStatus = risk?.cycloneStatus ?? 'normal';
       const theme = STATUS_THEME[status];
       const isSelected = selectedDistrictId === dist.id;
-      const inFocus =
-        (selectedProvinceId === 'all' || dist.provinceId === selectedProvinceId) &&
-        (selectedBasin === 'all' || dist.basin === selectedBasin);
+      const hasAnyHazard =
+        status !== 'normal' ||
+        coldStatus !== 'normal' ||
+        landslideStatus !== 'normal' ||
+        cycloneStatus !== 'normal' ||
+        (risk?.estRainfallMmHr ?? 0) > 0.2;
 
       let fillColor = theme.fill;
-      let fillOpacity = status === 'normal' ? 0.08 : status === 'watch' ? 0.24 : 0.34;
+      let fillOpacity = status === 'normal' ? 0.05 : status === 'watch' ? 0.22 : 0.34;
       let color = status === 'normal' ? '#334155' : theme.fill;
 
-      if (layerMode === 'basins') {
+      if (layerMode === 'risk') {
+        if (coldStatus !== 'normal' && status === 'normal') {
+          fillColor = '#22d3ee';
+          color = '#22d3ee';
+          fillOpacity = coldStatus === 'danger' ? 0.32 : 0.2;
+        } else if (cycloneStatus !== 'normal' && status === 'normal') {
+          fillColor = '#a855f7';
+          color = '#a855f7';
+          fillOpacity = 0.24;
+        } else if (landslideStatus !== 'normal' && status === 'normal') {
+          fillColor = '#f97316';
+          color = '#f97316';
+          fillOpacity = 0.24;
+        }
+      } else if (layerMode === 'basins') {
         fillColor = BASIN_META[dist.basin].color;
-        fillOpacity = 0.16;
+        fillOpacity = 0.14;
         color = BASIN_META[dist.basin].color;
       } else if (layerMode === 'provinces') {
         fillColor = PROVINCE_COLORS[dist.provinceId]?.stroke ?? '#64748b';
-        fillOpacity = 0.18;
+        fillOpacity = 0.16;
         color = PROVINCE_COLORS[dist.provinceId]?.stroke ?? '#475569';
       }
 
-      if (!inFocus) {
-        fillOpacity = 0.04;
+      if (focusActiveOnly && layerMode === 'risk' && !hasAnyHazard && !isSelected) {
+        fillOpacity = 0.02;
       } else if (isSelected) {
-        fillOpacity = Math.max(fillOpacity, 0.34);
+        fillOpacity = Math.max(fillOpacity, 0.32);
       }
 
       const poly = L.polygon(rings as L.LatLngExpression[][], {
         fillColor,
         fillOpacity,
         color: isSelected ? '#0f172a' : color,
-        weight: isSelected ? 2.4 : inFocus ? 1.05 : 0.5,
-        opacity: inFocus ? 0.85 : 0.3,
+        weight: isSelected ? 2.4 : hasAnyHazard ? 1.2 : 0.5,
+        opacity: hasAnyHazard || !focusActiveOnly ? 0.8 : 0.25,
       });
 
       poly.bindTooltip(
-        `<div style="font-weight:600;margin-bottom:2px;">${dist.name} District <span style="color:${theme.fill};margin-left:6px;font-family:'IBM Plex Mono',monospace;">${theme.label}</span></div>` +
-          `<div style="color:#94a3b8;font-size:10px;">${dist.provinceName} · ${BASIN_META[dist.basin].name}</div>` +
-          `<div style="font-family:'IBM Plex Mono',monospace;margin-top:3px;color:#e2e8f0;">Rain ${risk?.estRainfallMmHr ?? 0} mm/hr · Risk ${risk?.riskScore ?? 0}%</div>`,
+        `<div style="font-weight:600;margin-bottom:2px;">${escHtml(dist.name)} District</div>` +
+          `<div style="color:#94a3b8;font-size:10px;">${escHtml(dist.provinceName)} · ${escHtml(BASIN_META[dist.basin].name)}</div>` +
+          `<div style="font-family:'IBM Plex Mono',monospace;margin-top:3px;color:#e2e8f0;">Rain ${risk?.estRainfallMmHr ?? 0} mm/hr · Flood ${escHtml(status)} · LS ${escHtml(landslideStatus)}</div>` +
+          `<div style="font-family:'IBM Plex Mono',monospace;color:#67e8f9;">Cyclone ${escHtml(cycloneStatus)} · Cold ${escHtml(coldStatus)}</div>`,
         { sticky: true, className: 'nhwc-tooltip' },
       );
 
       poly.on('click', () => onSelectDistrictRef.current(dist));
       poly.addTo(layer);
     }
-  }, [
-    districtPolygons,
-    districtRisks,
-    selectedDistrictId,
-    selectedProvinceId,
-    selectedBasin,
-    layerMode,
-    basemap,
-    mapView,
-  ]);
+  }, [districtPolygons, districtRisks, selectedDistrictId, layerMode, focusActiveOnly, basemap]);
 
-  // Render major Nepal river networks cleanly on top of district washes
+  // Render major river networks
   useEffect(() => {
     const layer = riversLayerRef.current;
-    if (!layer || mapView !== 'nepal-web') return;
+    if (!layer) return;
     layer.clearLayers();
 
     for (const r of NEPAL_RIVERS) {
-      const matchesBasin = selectedBasin === 'all' || r.basin === selectedBasin;
-      const casing = L.polyline(r.points, {
+      L.polyline(r.points, {
         color: '#ffffff',
-        weight: r.strokeWidth + 2.8,
-        opacity: matchesBasin ? 0.72 : 0.18,
+        weight: r.strokeWidth + 2.2,
+        opacity: focusActiveOnly ? 0.35 : 0.65,
         interactive: false,
-      });
-      const line = L.polyline(r.points, {
+      }).addTo(layer);
+      L.polyline(r.points, {
         color: layerMode === 'basins' ? BASIN_META[r.basin].color : '#0284c7',
-        weight: r.strokeWidth + 0.5,
-        opacity: matchesBasin ? 0.94 : 0.28,
+        weight: r.strokeWidth + 0.3,
+        opacity: focusActiveOnly ? 0.55 : 0.9,
         dashArray: r.id.includes('main') ? '7 6' : undefined,
         className: r.id.includes('main') ? 'terrasafe-flow-line' : undefined,
         interactive: false,
-      });
-      casing.addTo(layer);
-      line.addTo(layer);
+      }).addTo(layer);
     }
-  }, [selectedBasin, layerMode, basemap, mapView]);
+  }, [focusActiveOnly, layerMode, basemap]);
 
-  // Render 14 live hydrological gauge station markers with ripple rings & real GloFAS/Open-Meteo tooltips
+  // Render active station dots (when Focus Active is on, hides calm/dry stations to reduce clutter)
   useEffect(() => {
     const layer = stationsLayerRef.current;
-    if (!layer || mapView !== 'nepal-web') return;
+    if (!layer) return;
     layer.clearLayers();
 
     for (const st of stations) {
-      const theme = STATUS_THEME[st.status];
       const isSelected = st.id === selectedStationId;
-      const matchesFilter =
-        (selectedProvinceId === 'all' || st.provinceId === selectedProvinceId) &&
-        (selectedBasin === 'all' || st.basin === selectedBasin);
-      const showRipple = st.status === 'danger' || st.status === 'warning';
-      const shortName = st.id === 'kamala-chisapani'
-        ? 'Kamala Chis.'
-        : st.id === 'karnali-chisapani'
-          ? 'Karnali Chis.'
-          : st.name.split(' at ')[1] ?? st.name;
+      const isActive =
+        st.status !== 'normal' ||
+        st.landslideRisk !== 'normal' ||
+        st.cycloneRisk !== 'normal' ||
+        st.coldRisk !== 'normal' ||
+        st.rainfallMmHr > 0.2;
 
-      const labelBg = isSelected ? '#0f172a' : 'rgba(255,255,255,0.94)';
-      const labelFg = isSelected ? '#ffffff' : '#0f172a';
-      const labelBorder = isSelected ? theme.fill : 'rgba(15,23,42,0.25)';
+      if (focusActiveOnly && !isActive && !isSelected) continue;
 
-      const rippleHtml = showRipple
-        ? `<span class="absolute left-1/2 top-1/2 rounded-full border-2 terrasafe-ripple-ring" style="width:${st.status === 'danger' ? 36 : 26}px;height:${st.status === 'danger' ? 36 : 26}px;border-color:${theme.fill};background:${theme.fill}28;"></span>`
-        : '';
+      const markerColor =
+        st.status === 'danger' || st.landslideRisk === 'danger' || st.cycloneRisk === 'danger'
+          ? '#ef4444'
+          : st.coldRisk !== 'normal' && st.status === 'normal'
+            ? '#22d3ee'
+            : st.cycloneRisk !== 'normal' && st.status === 'normal'
+              ? '#a855f7'
+              : st.landslideRisk !== 'normal' && st.status === 'normal'
+                ? '#f97316'
+                : st.rainfallMmHr > 0.2
+                  ? '#38bdf8'
+                  : STATUS_THEME[st.status].fill;
 
+      const shortName = st.districtName;
       const icon = L.divIcon({
         className: 'nhwc-station-marker',
-        iconSize: [24, 24],
-        iconAnchor: [12, 12],
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
         html: `
-          <div style="position:relative;width:24px;height:24px;display:flex;align-items:center;justify-content:center;opacity:${matchesFilter ? 1 : 0.35};">
-            ${rippleHtml}
-            <span style="width:${isSelected ? 14 : 11}px;height:${isSelected ? 14 : 11}px;border-radius:9999px;background:${theme.fill};border:2px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.45);position:relative;z-index:2;"></span>
-            <span style="position:absolute;top:19px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:1px 5px;border-radius:4px;background:${labelBg};color:${labelFg};border:1px solid ${labelBorder};font-size:9.5px;font-weight:${isSelected ? 700 : 600};box-shadow:0 1px 3px rgba(0,0,0,0.22);pointer-events:none;">
-              ${shortName}
+          <div style="position:relative;width:22px;height:22px;display:flex;align-items:center;justify-content:center;">
+            <span style="width:${isSelected ? 13 : 10}px;height:${isSelected ? 13 : 10}px;border-radius:9999px;background:${markerColor};border:2px solid #ffffff;box-shadow:0 2px 6px rgba(0,0,0,0.45);"></span>
+            <span style="position:absolute;top:17px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:1px 4px;border-radius:4px;background:${isSelected ? '#0f172a' : 'rgba(255,255,255,0.92)'};color:${isSelected ? '#fff' : '#0f172a'};border:1px solid rgba(15,23,42,0.22);font-size:9px;font-weight:600;pointer-events:none;">
+              ${escHtml(shortName)}
             </span>
           </div>
         `,
       });
 
-      const riverOriginLabel =
-        st.riverSource === 'glofas'
-          ? 'Live GloFAS'
-          : st.riverSource === 'custom'
-            ? 'Custom API'
-            : st.riverSource === 'manual'
-              ? 'Manual Sim'
-              : 'Fallback';
-      const rainOriginLabel =
-        st.rainSource === 'open-meteo'
-          ? 'Open-Meteo'
-          : st.rainSource === 'manual'
-            ? 'Manual Sim'
-            : 'Fallback';
-
-      const marker = L.marker([st.lat, st.lon], { icon, zIndexOffset: isSelected ? 600 : showRipple ? 400 : 100 });
+      const marker = L.marker([st.lat, st.lon], {
+        icon,
+        zIndexOffset: isSelected ? 600 : isActive ? 400 : 100,
+      });
       marker.bindTooltip(
-        `<div style="font-weight:700;display:flex;justify-content:space-between;gap:8px;"><span>${st.name}</span><span style="color:${theme.fill};font-family:'IBM Plex Mono',monospace;">${theme.label}</span></div>` +
-          `<div style="color:#94a3b8;font-size:10px;">${st.districtName} · ${st.provinceName} · ${BASIN_META[st.basin].name}</div>` +
-          `<div style="font-family:'IBM Plex Mono',monospace;margin-top:4px;color:#f8fafc;">Discharge: <strong>${st.dischargeM3s.toLocaleString()} m³/s</strong> <span style="color:#94a3b8;">(${riverOriginLabel})</span></div>` +
-          `<div style="font-family:'IBM Plex Mono',monospace;color:#cbd5e1;">Est. Level: ${st.currentLevelM.toFixed(2)} / ${st.dangerLevelM.toFixed(1)} m</div>` +
-          `<div style="font-family:'IBM Plex Mono',monospace;color:#7dd3fc;">Rainfall: <strong>${st.rainfallMmHr.toFixed(1)} mm/hr</strong> <span style="color:#94a3b8;">(${rainOriginLabel})</span></div>`,
+        `<div style="font-weight:700;">${escHtml(st.name)}</div>` +
+          `<div style="font-family:'IBM Plex Mono',monospace;margin-top:3px;color:#e2e8f0;">${st.temperatureC.toFixed(1)}°C (feels ${(st.feelsLikeC ?? st.temperatureC).toFixed(1)}°C) · Wind ${st.windKph} km/h</div>` +
+          `<div style="font-family:'IBM Plex Mono',monospace;color:#7dd3fc;">Rain ${st.rainfallMmHr.toFixed(1)} mm/hr · Flood ${escHtml(st.status)} · LS ${st.landslideScore}% · CY ${st.cycloneScore}% · Cold ${escHtml(st.coldRisk)}</div>`,
         { direction: 'top', offset: [0, -10], className: 'nhwc-tooltip' },
       );
       marker.on('click', () => onSelectStationRef.current(st.id));
       marker.addTo(layer);
     }
-  }, [stations, selectedStationId, selectedProvinceId, selectedBasin, basemap, mapView]);
+  }, [stations, selectedStationId, focusActiveOnly, basemap]);
 
-  const handleZoomIn = () => {
-    if (mapView === 'kathmandu-flat') {
-      setKtmZoom((z) => Math.min(3.0, Number((z + 0.3).toFixed(2))));
-    } else {
-      mapRef.current?.zoomIn();
-    }
-  };
-  const handleZoomOut = () => {
-    if (mapView === 'kathmandu-flat') {
-      setKtmZoom((z) => Math.max(0.9, Number((z - 0.3).toFixed(2))));
-    } else {
-      mapRef.current?.zoomOut();
-    }
-  };
-  const handleResetView = () => {
-    if (mapView === 'kathmandu-flat') {
-      setKtmZoom(1);
-      setKtmPan({ x: 0, y: 0 });
-    } else {
-      mapRef.current?.fitBounds(NEPAL_INITIAL_BOUNDS, { padding: [18, 18] });
-    }
-  };
+  // Render active multi-hazard circles: Flood (red), Landslide (orange), Cyclone (purple), Cold (cyan), Active Rain (blue)
+  useEffect(() => {
+    const layer = hazardsLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
 
-  const activeStation = stations.find((s) => s.id === selectedStationId);
-  const bagmatiStation =
-    stations.find((s) => s.id === 'bagmati-khokana') ?? stations[0];
+    for (const z of activeZones) {
+      if (z.floodRisk !== 'normal') {
+        L.circle([z.lat, z.lon], {
+          radius: z.floodRisk === 'danger' ? 32_000 : 22_000,
+          color: '#ef4444',
+          weight: 2,
+          fillColor: '#ef4444',
+          fillOpacity: 0.16,
+        })
+          .bindTooltip(
+            `<div style="font-weight:700;color:#fca5a5;">FLOOD ${escHtml(z.floodRisk.toUpperCase())}</div><div>${escHtml(z.name)} · ${z.rainfallMmHr.toFixed(1)} mm/hr</div>`,
+            { className: 'nhwc-tooltip' },
+          )
+          .addTo(layer);
+      }
+      if (z.landslideRisk !== 'normal') {
+        L.circle([z.lat, z.lon], {
+          radius: 26_000,
+          color: '#f97316',
+          weight: 2,
+          dashArray: '5 4',
+          fillColor: '#f97316',
+          fillOpacity: 0.14,
+        })
+          .bindTooltip(
+            `<div style="font-weight:700;color:#fdba74;">LANDSLIDE ${escHtml(z.landslideRisk.toUpperCase())}</div><div>${escHtml(z.district)} · Humidity ${z.humidityPct}% · Rain ${z.rainfallMmHr.toFixed(1)} mm/hr</div>`,
+            { className: 'nhwc-tooltip' },
+          )
+          .addTo(layer);
+      }
+      if (z.cycloneRisk !== 'normal' || z.isHighWind) {
+        L.circle([z.lat, z.lon], {
+          radius: 42_000,
+          color: '#a855f7',
+          weight: 2,
+          dashArray: '8 4',
+          fillColor: '#a855f7',
+          fillOpacity: 0.12,
+        })
+          .bindTooltip(
+            `<div style="font-weight:700;color:#d8b4fe;">CYCLONE / HIGH WIND</div><div>${escHtml(z.district)} · ${z.windKph} km/h · ${z.pressureHpa} hPa</div>`,
+            { className: 'nhwc-tooltip' },
+          )
+          .addTo(layer);
+      }
+      if (z.coldRisk !== 'normal') {
+        L.circle([z.lat, z.lon], {
+          radius: 30_000,
+          color: '#22d3ee',
+          weight: 2,
+          fillColor: '#22d3ee',
+          fillOpacity: 0.15,
+        })
+          .bindTooltip(
+            `<div style="font-weight:700;color:#67e8f9;">EXTREME COLD ${escHtml(z.coldRisk.toUpperCase())}</div><div>${escHtml(z.name)} · ${z.tempC.toFixed(1)}°C (feels ${z.feelsLikeC.toFixed(1)}°C)</div>`,
+            { className: 'nhwc-tooltip' },
+          )
+          .addTo(layer);
+      } else if (z.isRaining) {
+        L.circle([z.lat, z.lon], {
+          radius: 20_000,
+          color: '#38bdf8',
+          weight: 1.8,
+          fillColor: '#38bdf8',
+          fillOpacity: 0.14,
+        })
+          .bindTooltip(
+            `<div style="font-weight:700;color:#7dd3fc;">ACTIVE RAINFALL</div><div>${escHtml(z.name)} · ${z.rainfallMmHr.toFixed(1)} mm/hr</div>`,
+            { className: 'nhwc-tooltip' },
+          )
+          .addTo(layer);
+      }
+    }
+
+    for (const ev of liveDisasters) {
+      const color =
+        ev.kind === 'cyclone'
+          ? '#a855f7'
+          : ev.kind === 'landslide'
+            ? '#f97316'
+            : ev.kind === 'cold'
+              ? '#22d3ee'
+              : '#ef4444';
+      const radiusM = ev.kind === 'cyclone' ? 120_000 : ev.kind === 'flood' ? 45_000 : 28_000;
+      L.circle([ev.lat, ev.lon], {
+        radius: radiusM,
+        color,
+        weight: 1.5,
+        dashArray: '5 5',
+        fillColor: color,
+        fillOpacity: 0.08,
+      })
+        .bindTooltip(
+          `<div style="font-weight:700;color:${color};">${escHtml(ev.kind.toUpperCase())}</div><div>${escHtml(ev.title)}</div>`,
+          { className: 'nhwc-tooltip' },
+        )
+        .addTo(layer);
+    }
+  }, [activeZones, liveDisasters]);
+
+  // Render user location pin + local safe-point evacuation route
+  useEffect(() => {
+    const layer = safeRouteLayerRef.current;
+    const map = mapRef.current;
+    if (!layer || !map) return;
+    layer.clearLayers();
+
+    const originLat = safeRoute?.origin.lat ?? userOrigin.lat;
+    const originLon = safeRoute?.origin.lon ?? userOrigin.lon;
+    const originLabel = safeRoute?.origin.label ?? userOrigin.label;
+    const originElev = safeRoute?.origin.elevationM ?? userOrigin.elevationM;
+
+    if (safeRoute && safeRoute.route.coords.length >= 2) {
+      L.polyline(safeRoute.route.coords, {
+        color: '#064e3b',
+        weight: 7,
+        opacity: 0.65,
+      }).addTo(layer);
+      L.polyline(safeRoute.route.coords, {
+        color: '#10b981',
+        weight: 3.5,
+        dashArray: '8 6',
+        className: 'terrasafe-flow-line',
+        opacity: 0.98,
+      }).addTo(layer);
+    }
+
+    const originIcon = L.divIcon({
+      className: 'nhwc-station-marker',
+      iconSize: [18, 18],
+      iconAnchor: [9, 9],
+      html: `<div style="width:16px;height:16px;border-radius:9999px;background:#38bdf8;border:2.5px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.45);"></div>`,
+    });
+    L.marker([originLat, originLon], { icon: originIcon, zIndexOffset: 760 })
+      .bindTooltip(
+        `<div><strong>${escHtml(originLabel)}</strong></div><div>Elev ~${Math.round(originElev)} m</div>`,
+        { className: 'nhwc-tooltip' },
+      )
+      .addTo(layer);
+
+    if (safeRoute) {
+      const safeIcon = L.divIcon({
+        className: 'nhwc-station-marker',
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+        html: `<div style="width:18px;height:18px;border-radius:4px;background:#10b981;border:2px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.45);display:flex;align-items:center;justify-content:center;color:#052e16;font-size:10px;font-weight:800;">S</div>`,
+      });
+      L.marker([safeRoute.nearest.lat, safeRoute.nearest.lon], { icon: safeIcon, zIndexOffset: 800 })
+        .bindTooltip(
+          `<div style="font-weight:700;color:#34d399;">${safeRoute.aiGuidance ? 'AI-Selected Safe Point' : 'Nearest Safe Point'}</div>` +
+            `<div>${escHtml(safeRoute.nearest.name)} (${escHtml(safeRoute.nearest.type)})</div>` +
+            `<div style="font-family:'IBM Plex Mono',monospace;margin-top:2px;">${safeRoute.route.distanceKm} km · ~${safeRoute.route.etaMin} min walk</div>` +
+            `<div style="font-family:'IBM Plex Mono',monospace;">District: ${escHtml(safeRoute.nearest.district)}</div>`,
+          { className: 'nhwc-tooltip' },
+        )
+        .addTo(layer);
+
+      for (const alt of safeRoute.alternatives.slice(0, 3)) {
+        L.circleMarker([alt.lat, alt.lon], {
+          radius: 4.5,
+          color: '#ffffff',
+          weight: 1.5,
+          fillColor: '#34d399',
+          fillOpacity: 0.85,
+        })
+          .bindTooltip(`<div><strong>${escHtml(alt.name)}</strong></div><div>${escHtml(alt.district)} · ${alt.distanceKm} km</div>`, { className: 'nhwc-tooltip' })
+          .addTo(layer);
+      }
+
+      if (safeRoute.route.coords.length >= 2) {
+        map.fitBounds(L.latLngBounds(safeRoute.route.coords).pad(0.35), { maxZoom: 13 });
+      }
+    }
+  }, [safeRoute, userOrigin]);
+
+  const handleSubmitAiSearch = (e: FormEvent) => {
+    e.preventDefault();
+    if (!onAiSafePointSearch) return;
+    onAiSafePointSearch(aiQuery.trim() || `Find the safest shelter nearest to ${userOrigin.label}`);
+  };
 
   return (
     <section
-      aria-label="Interactive web-based flat map of Nepal"
-      data-map-view={mapView}
+      aria-label="Interactive multi-hazard safety map"
+      data-map-view="nepal-web"
       className="relative rounded-xl border border-slate-800/90 bg-[#0b1220] overflow-hidden"
     >
-      {/* Clean Single-Row Map Toolbar */}
+      {/* Clean Map Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-4 py-2.5 border-b border-slate-800/80 bg-[#0b1220]">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-          {/* Primary Map View Toggle: Web Nepal Map vs Attached Kathmandu Flat Map */}
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          {onAiSafePointSearch && (
+            <form onSubmit={handleSubmitAiSearch} className="flex items-center gap-1.5 min-w-0 flex-1 max-w-md">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={aiQuery}
+                  onChange={(e) => setAiQuery(e.target.value)}
+                  placeholder={`AI Safe Point near ${userOrigin.label}...`}
+                  aria-label="Search for a nearby safe point using AI"
+                  className="w-full rounded-lg bg-[#070b12] border border-slate-700 pl-8 pr-2.5 py-1 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-500"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isRoutingSafePoint}
+                className="px-2.5 py-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-60"
+              >
+                {isRoutingSafePoint ? 'Finding...' : 'AI Safe Route'}
+              </button>
+            </form>
+          )}
+
+          {onLocateMe && (
+            <button
+              type="button"
+              onClick={onLocateMe}
+              disabled={isLocating}
+              className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/22 text-sky-200 text-[11px] font-medium whitespace-nowrap transition-colors disabled:opacity-60"
+            >
+              <Crosshair className={`w-3.5 h-3.5 ${isLocating ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>{isLocating ? 'Locating...' : 'My Location'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Focus Active Zones vs Full Nepal Toggle */}
           <div
             role="tablist"
-            aria-label="Select map view"
+            aria-label="Map focus filter"
             className="flex items-center p-0.5 rounded-lg bg-[#070b12] border border-slate-800"
           >
             <button
               type="button"
               role="tab"
-              aria-selected={mapView === 'nepal-web'}
-              onClick={() => setMapView('nepal-web')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                mapView === 'nepal-web'
-                  ? 'bg-sky-500/20 text-sky-200 border border-sky-500/35'
-                  : 'text-slate-400 hover:text-slate-200'
+              aria-selected={focusActiveOnly}
+              onClick={() => setFocusActiveOnly(true)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                focusActiveOnly ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Nepal Web Map
+              Active Zones
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={mapView === 'kathmandu-flat'}
-              onClick={() => setMapView('kathmandu-flat')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                mapView === 'kathmandu-flat'
-                  ? 'bg-sky-500/20 text-sky-200 border border-sky-500/35'
-                  : 'text-slate-400 hover:text-slate-200'
+              aria-selected={!focusActiveOnly}
+              onClick={() => setFocusActiveOnly(false)}
+              className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                !focusActiveOnly ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Kathmandu Flat Map
+              Full Nepal
             </button>
           </div>
 
-          <span className="hidden xl:inline text-xs font-mono text-slate-400 truncate">
-            {selectedBasin === 'all' ? 'All 4 basins' : BASIN_META[selectedBasin].name}
-            {' · '}
-            {selectedProvinceId === 'all'
-              ? '77 districts'
-              : `${NEPAL_PROVINCES.find((p) => p.id === selectedProvinceId)?.name ?? ''}`}
-            {activeStation ? ` · ${activeStation.name}` : ''}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {mapView === 'nepal-web' ? (
-            <>
-              {/* Basemap tile selector: strictly Terrain & Street only */}
-              <div
-                role="tablist"
-                aria-label="Web map tile style"
-                className="flex items-center p-0.5 rounded-lg bg-[#070b12] border border-slate-800"
+          {/* Basemap tile selector */}
+          <div
+            role="tablist"
+            aria-label="Web map tile style"
+            className="flex items-center p-0.5 rounded-lg bg-[#070b12] border border-slate-800"
+          >
+            {(['terrain', 'street'] as WebBasemapStyle[]).map((style) => (
+              <button
+                key={style}
+                type="button"
+                role="tab"
+                aria-selected={basemap === style}
+                onClick={() => setBasemap(style)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  basemap === style ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                {(['terrain', 'street'] as WebBasemapStyle[]).map((style) => (
-                  <button
-                    key={style}
-                    type="button"
-                    role="tab"
-                    aria-selected={basemap === style}
-                    onClick={() => setBasemap(style)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                      basemap === style
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {BASEMAP_TILES[style].label}
-                  </button>
-                ))}
-              </div>
+                {BASEMAP_TILES[style].label}
+              </button>
+            ))}
+          </div>
 
-              {/* Layer mode selector */}
-              <div
-                role="tablist"
-                aria-label="Map overlay mode"
-                className="flex items-center p-0.5 rounded-lg bg-[#070b12] border border-slate-800"
+          {/* Layer mode selector */}
+          <div
+            role="tablist"
+            aria-label="Map overlay mode"
+            className="hidden sm:flex items-center p-0.5 rounded-lg bg-[#070b12] border border-slate-800"
+          >
+            {(['risk', 'basins', 'provinces'] as MapLayerMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={layerMode === mode}
+                onClick={() => onChangeLayerMode(mode)}
+                className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap transition-colors ${
+                  layerMode === mode ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                {(['risk', 'basins', 'provinces'] as MapLayerMode[]).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="tab"
-                    aria-selected={layerMode === mode}
-                    onClick={() => onChangeLayerMode(mode)}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
-                      layerMode === mode
-                        ? 'bg-slate-800 text-slate-100'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {mode === 'risk' ? 'Risk' : mode === 'basins' ? 'Basins' : 'Provinces'}
-                  </button>
-                ))}
-              </div>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setDayNightAuto((v) => !v)}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
-                dayNightAuto
-                  ? 'bg-amber-500/15 border-amber-500/40 text-amber-200'
-                  : 'bg-[#070b12] border-slate-700 text-slate-300'
-              }`}
-            >
-              <SunMoon className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{dayNightAuto ? 'Clock Day/Night On' : 'Always Daylight'}</span>
-            </button>
-          )}
+                {mode === 'risk' ? 'Risk' : mode === 'basins' ? 'Basins' : 'Provinces'}
+              </button>
+            ))}
+          </div>
 
-          {/* Shared Zoom Controls */}
+          {/* Zoom Controls */}
           <div className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#070b12] border border-slate-800">
             <button
               type="button"
-              onClick={handleZoomIn}
+              onClick={() => mapRef.current?.zoomIn()}
               aria-label="Zoom in map"
               className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
             >
@@ -473,7 +665,7 @@ export function NepalInteractiveMap({
             </button>
             <button
               type="button"
-              onClick={handleZoomOut}
+              onClick={() => mapRef.current?.zoomOut()}
               aria-label="Zoom out map"
               className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
             >
@@ -481,7 +673,7 @@ export function NepalInteractiveMap({
             </button>
             <button
               type="button"
-              onClick={handleResetView}
+              onClick={() => mapRef.current?.fitBounds(NEPAL_INITIAL_BOUNDS, { padding: [18, 18] })}
               aria-label="Reset map zoom and pan"
               title="Reset view"
               className="p-1.5 rounded text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
@@ -492,49 +684,75 @@ export function NepalInteractiveMap({
         </div>
       </div>
 
-      {/* Active Map Canvas */}
-      {mapView === 'nepal-web' ? (
+      {/* Inline AI safe-point guidance / error bar */}
+      {(aiSearchError || safeRoute?.aiGuidance) && (
         <div
-          className="relative w-full h-[380px] sm:h-[450px] lg:h-[490px]"
-          data-basemap={basemap}
+          role="status"
+          className={`px-3.5 sm:px-4 py-2 border-b text-xs flex flex-wrap items-center justify-between gap-2 ${
+            aiSearchError
+              ? 'bg-red-500/12 border-red-500/30 text-red-200'
+              : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-100'
+          }`}
         >
-          <div
-            ref={mapContainerRef}
-            data-testid="nepal-web-map"
-            className="w-full h-full z-0"
-          />
-
-          {/* Compact Inline Legend (bottom-left inside map) */}
-          <div className="pointer-events-none absolute bottom-3 left-3 z-[450] flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-slate-700/80 bg-[#0b1220]/90 px-2.5 py-1 text-[10.5px] font-mono text-slate-200 shadow-md">
-            {layerMode === 'basins' ? (
-              (['koshi', 'gandaki', 'karnali', 'mahakali'] as BasinId[]).map((b) => (
-                <span key={b} className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2 rounded-xs" style={{ backgroundColor: BASIN_META[b].color }} aria-hidden="true" />
-                  <span>{BASIN_META[b].name.replace(' Basin', '')}</span>
+          {aiSearchError ? (
+            <span>{aiSearchError}</span>
+          ) : (
+            safeRoute?.aiGuidance && (
+              <>
+                <span className="min-w-0">
+                  <strong className="text-emerald-300 mr-1.5">AI Safe Route:</strong>
+                  {safeRoute.aiGuidance.rationale} {safeRoute.aiGuidance.travelAdvice}
                 </span>
-              ))
-            ) : (
-              (['normal', 'watch', 'warning', 'danger'] as const).map((lvl) => (
-                <span key={lvl} className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2 rounded-xs" style={{ backgroundColor: STATUS_THEME[lvl].fill }} aria-hidden="true" />
-                  <span>{STATUS_THEME[lvl].label}</span>
+                <span className="text-[11px] font-mono text-emerald-300/90 whitespace-nowrap">
+                  {safeRoute.nearest.name} · {safeRoute.route.distanceKm} km · ~{safeRoute.route.etaMin} min
                 </span>
-              ))
-            )}
-          </div>
+              </>
+            )
+          )}
         </div>
-      ) : (
-        <KathmanduFlatMapPane
-          bagmatiStation={bagmatiStation}
-          allStations={stations}
-          dayNightAuto={dayNightAuto}
-          onSelectStation={onSelectStation}
-          zoom={ktmZoom}
-          pan={ktmPan}
-          onPanChange={setKtmPan}
-          onZoomChange={setKtmZoom}
-        />
       )}
+
+      {/* Map Canvas */}
+      <div
+        className="relative w-full h-[380px] sm:h-[450px] lg:h-[490px]"
+        data-basemap={basemap}
+      >
+        <div
+          ref={mapContainerRef}
+          data-testid="nepal-web-map"
+          className="w-full h-full z-0"
+        />
+
+        {/* Multi-Hazard Legend */}
+        <div className="pointer-events-none absolute bottom-3 left-3 z-[450] flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-slate-700/80 bg-[#0b1220]/90 px-2.5 py-1 text-[10.5px] font-mono text-slate-200 shadow-md">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2 rounded-xs bg-red-500" aria-hidden="true" />
+            <span>Flood</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2 rounded-xs bg-orange-500" aria-hidden="true" />
+            <span>Landslide</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2 rounded-xs bg-purple-500" aria-hidden="true" />
+            <span>Cyclone</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2 rounded-xs bg-cyan-400" aria-hidden="true" />
+            <span>Cold</span>
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2 rounded-xs bg-sky-400" aria-hidden="true" />
+            <span>Rain</span>
+          </span>
+          {safeRoute && (
+            <span className="flex items-center gap-1.5 pl-2 border-l border-slate-700 text-emerald-300">
+              <span className="w-2.5 h-2 rounded-xs bg-emerald-400" aria-hidden="true" />
+              <span>{safeRoute.nearest.name} · {safeRoute.route.distanceKm} km ({safeRoute.route.etaMin}m)</span>
+            </span>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

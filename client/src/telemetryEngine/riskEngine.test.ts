@@ -86,3 +86,43 @@ test('parseSvgPathToLatLngRings converts all 77 Nepal districts to valid lat/lon
   }
 });
 
+test('landslide, cyclone, and rainy-season stay-indoors advisories escalate accurately', async () => {
+  const {
+    evaluateLandslideRisk,
+    evaluateCycloneRisk,
+    evaluateStayIndoorsAdvisory,
+  } = await import('./riskEngine');
+
+  const dryPlain = evaluateLandslideRisk(2, 120, 45, 0.5);
+  const soakedHill = evaluateLandslideRisk(95, 1300, 94, 1.05);
+  assert.equal(dryPlain.level, 'normal');
+  assert.equal(soakedHill.level, 'danger');
+
+  const calm = evaluateCycloneRisk(14, 1012, 0);
+  const cyclone = evaluateCycloneRisk(98, 982, 72);
+  assert.equal(calm.level, 'normal');
+  assert.equal(cyclone.level, 'danger');
+
+  const raw = generateFallbackRiverReadings(NEPAL_GAUGE_STATIONS, 1_700_000_000_000);
+  const normalStations = computeStationsTelemetry(NEPAL_GAUGE_STATIONS, raw, 'live', DEFAULT_MANUAL_OVERRIDES, DEFAULT_THRESHOLDS);
+  const monsoonDate = new Date('2026-07-15T12:00:00Z');
+  const monsoonAdv = evaluateStayIndoorsAdvisory(normalStations, 5, 12, monsoonDate);
+  assert.equal(monsoonAdv.active, true);
+  assert.equal(monsoonAdv.isRainySeason, true);
+
+  const winterClearDate = new Date('2026-01-15T12:00:00Z');
+  const cyPreset = SCENARIO_PRESETS.find((p) => p.id === 'cyclone-inflow')!;
+  const cyStations = computeStationsTelemetry(NEPAL_GAUGE_STATIONS, raw, 'manual', cyPreset.overrides, DEFAULT_THRESHOLDS);
+  const cyAdv = evaluateStayIndoorsAdvisory(cyStations, 78, 98, winterClearDate);
+  assert.equal(cyAdv.active, true);
+  assert.equal(cyAdv.level, 'danger');
+});
+
+test('evaluateExtremeColdRisk flags freezing and low wind-chill health danger', async () => {
+  const { evaluateExtremeColdRisk } = await import('./riskEngine');
+  assert.equal(evaluateExtremeColdRisk(20, 20, 8).level, 'normal');
+  assert.equal(evaluateExtremeColdRisk(6, 5, 10).level, 'watch');
+  assert.equal(evaluateExtremeColdRisk(3, 1, 15).level, 'warning');
+  assert.equal(evaluateExtremeColdRisk(-1, -4, 28).level, 'danger');
+});
+

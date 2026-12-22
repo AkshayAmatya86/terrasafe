@@ -657,6 +657,32 @@ export const SCENARIO_PRESETS: ScenarioPreset[] = [
     },
   },
   {
+    id: 'hillside-landslide',
+    name: 'Hillside Landslide',
+    summary: 'Intense rainfall saturating Bagmati & Rasuwa mountain slopes.',
+    overrides: {
+      stormProvinceId: 3,
+      rainfallMmHr: 128,
+      temperatureC: 19,
+      windKph: 38,
+      waterLevelOffsetM: 1.9,
+      dischargeOffsetM3s: 950,
+    },
+  },
+  {
+    id: 'cyclone-inflow',
+    name: 'Cyclone Inflow',
+    summary: 'Bay of Bengal cyclonic storm band bringing gale winds and heavy rain.',
+    overrides: {
+      stormProvinceId: 'all',
+      rainfallMmHr: 78,
+      temperatureC: 22,
+      windKph: 98,
+      waterLevelOffsetM: 2.2,
+      dischargeOffsetM3s: 1600,
+    },
+  },
+  {
     id: 'clear-winter',
     name: 'Clear Winter',
     summary: 'Dry crisp Himalayan sky with safe baseline river flows nationwide.',

@@ -4,25 +4,23 @@ import { STATUS_THEME } from '../telemetryEngine/statusTheme';
 
 interface AlertToastStackProps {
   toasts: AlertToastItem[];
-  rightRailOpen: boolean;
   onAcknowledge: (alertId: string, toastId: string) => void;
   onDismiss: (toastId: string) => void;
+  onViewSafeRoute?: () => void;
 }
 
 export function AlertToastStack({
   toasts,
-  rightRailOpen,
   onAcknowledge,
   onDismiss,
+  onViewSafeRoute,
 }: AlertToastStackProps) {
   if (toasts.length === 0) return null;
 
   return (
     <div
       aria-live="polite"
-      className={`fixed top-[64px] z-30 flex flex-col gap-2 w-[min(340px,calc(100vw-24px))] pointer-events-none ${
-        rightRailOpen ? 'right-3 lg:right-[358px]' : 'right-3'
-      }`}
+      className="fixed top-[64px] right-3 z-40 flex flex-col gap-2 w-[min(340px,calc(100vw-24px))] pointer-events-none"
     >
       {toasts.slice(0, 3).map((toast) => {
         const theme = STATUS_THEME[toast.severity];
@@ -40,6 +38,18 @@ export function AlertToastStack({
                     {toast.title}
                   </div>
                   <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">{toast.detail}</p>
+                  {toast.safePointName && onViewSafeRoute && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onViewSafeRoute();
+                        onDismiss(toast.id);
+                      }}
+                      className="mt-1.5 text-[11px] font-medium text-emerald-300 hover:text-emerald-200 underline underline-offset-2"
+                    >
+                      Path to {toast.safePointName}
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">

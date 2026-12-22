@@ -1,6 +1,7 @@
 import { BasinId } from '../data/nepalDistricts';
 
 export type AlertLevel = 'normal' | 'watch' | 'warning' | 'danger';
+export type HazardKind = 'flood' | 'landslide' | 'cyclone' | 'cold';
 export type DataMode = 'live' | 'manual';
 export type MapLayerMode = 'risk' | 'basins' | 'provinces';
 export type FeedStatus = 'live' | 'fallback' | 'loading' | 'error';
@@ -39,10 +40,20 @@ export interface StationTelemetry extends GaugeStationSeed {
   dischargeM3s: number;
   rainfallMmHr: number;
   temperatureC: number;
+  feelsLikeC?: number;
+  precipProbPct?: number;
   windKph: number;
   humidityPct: number;
+  pressureHpa?: number;
   levelRatio: number; // currentLevelM / dangerLevelM
   status: AlertLevel;
+  landslideRisk: AlertLevel;
+  landslideScore: number; // 0..100
+  cycloneRisk: AlertLevel;
+  cycloneScore: number; // 0..100
+  coldRisk: AlertLevel;
+  coldScore: number; // 0..100
+  dominantHazard: HazardKind;
   trend: number[]; // last 12 hourly/daily readings (meters)
   dischargeTrend?: number[]; // raw river discharge history (m³/s) when available from live GloFAS
   rateMPerHr: number; // positive = rising
@@ -61,6 +72,10 @@ export interface DistrictRisk {
   provinceName: string;
   basin: BasinId;
   status: AlertLevel;
+  landslideStatus: AlertLevel;
+  cycloneStatus: AlertLevel;
+  coldStatus: AlertLevel;
+  dominantHazard: HazardKind;
   riskScore: number; // 0..100
   estRainfallMmHr: number;
   nearestStationId: string;
@@ -133,9 +148,13 @@ export interface AlertLogEntry {
   districtName: string;
   provinceName: string;
   severity: AlertLevel;
+  hazardKind?: HazardKind;
   message: string;
   waterLevelM: number;
   dangerLevelM: number;
+  distanceKm?: number;
+  safePointName?: string;
+  stayIndoors?: boolean;
   timestampIso: string;
   sourceMode: DataMode;
   acknowledged: boolean;
@@ -155,5 +174,151 @@ export interface AlertToastItem {
   title: string;
   detail: string;
   severity: AlertLevel;
+  hazardKind?: HazardKind;
+  safePointName?: string;
   timestampIso: string;
+}
+
+export interface LiveDisasterEvent {
+  id: string;
+  title: string;
+  kind: HazardKind;
+  severity: AlertLevel;
+  lat: number;
+  lon: number;
+  elevationM?: number;
+  source: 'eonet' | 'open-meteo' | 'glofas' | 'station' | 'manual';
+  timestampIso: string;
+  detail: string;
+}
+
+export interface SafePointInfo {
+  id: string;
+  name: string;
+  district: string;
+  provinceId: number;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  type: 'Highland Shelter' | 'Hospital' | 'Relief Camp' | 'Open Ground' | 'Helipad';
+  capacity: number;
+  distanceKm: number;
+  elevationGainM: number;
+  bearing: string;
+  safetyScore: number;
+}
+
+export interface AiSafePointGuidance {
+  rationale: string;
+  routeWarnings: string[];
+  stayIndoorsOrEvacuate: 'stay_indoors' | 'evacuate_now' | 'prepare';
+  travelAdvice: string;
+  model: string;
+}
+
+export interface SafePointRouteResult {
+  origin: { lat: number; lon: number; elevationM: number; label?: string };
+  hazard: HazardKind;
+  nearest: SafePointInfo;
+  alternatives: SafePointInfo[];
+  route: {
+    coords: [number, number][];
+    distanceKm: number;
+    etaMin: number;
+    source: 'osrm' | 'estimated';
+  };
+  approachingAlerts?: ApproachingHazardAlert[];
+  aiGuidance?: AiSafePointGuidance;
+  source: 'live' | 'fallback';
+}
+
+export interface PlaceToAvoid {
+  place: string;
+  hazard: HazardKind;
+  reason: string;
+  severity: 'watch' | 'warning' | 'danger';
+}
+
+export interface AiForecast5to10MinResult {
+  focusSummary: string;
+  horizonMinutes: number;
+  mostProbableScenario: string;
+  probabilityPct: number;
+  stayIndoorsDecision: boolean;
+  stayIndoorsReason: string;
+  hazardOutlook: {
+    flood: string;
+    landslide: string;
+    cyclone: string;
+    cold: string;
+  };
+  placesToAvoid: PlaceToAvoid[];
+  nearbySafetyActions: string[];
+  model: string;
+  generatedAtIso: string;
+}
+
+export interface ActiveHazardZone {
+  id: string;
+  name: string;
+  district: string;
+  provinceName: string;
+  lat: number;
+  lon: number;
+  elevationM: number;
+  tempC: number;
+  feelsLikeC: number;
+  rainfallMmHr: number;
+  precipProbPct?: number;
+  windKph: number;
+  pressureHpa: number;
+  humidityPct: number;
+  dischargeM3s?: number;
+  dangerLevelM?: number;
+  estLevelM?: number;
+  floodRisk: AlertLevel;
+  landslideRisk: AlertLevel;
+  cycloneRisk: AlertLevel;
+  coldRisk: AlertLevel;
+  isActiveHazard: boolean;
+  isRaining: boolean;
+  isColdHazard: boolean;
+  isHighWind: boolean;
+  activeReasons: string[];
+  updatedAtIso: string;
+}
+
+export interface ServerAiLiveState {
+  liveZones: ActiveHazardZone[];
+  activeZones: ActiveHazardZone[];
+  liveDisasters: LiveDisasterEvent[];
+  aiForecast: AiForecast5to10MinResult | null;
+  aiError: string | null;
+  weatherSource: 'live' | 'fallback';
+  floodSource: 'live' | 'fallback';
+  updatedAtIso: string;
+  nextAiRunIso: string;
+}
+
+export interface ApproachingHazardAlert {
+  hazardId: string;
+  title: string;
+  kind: HazardKind;
+  severity: AlertLevel;
+  distanceKm: number;
+  bearing: string;
+  downstreamOrLower: boolean;
+  estimatedEtaMinutes: number;
+  stayIndoors: boolean;
+  message: string;
+  source: LiveDisasterEvent['source'];
+  timestampIso: string;
+}
+
+export interface StayIndoorsAdvisory {
+  active: boolean;
+  isRainySeason: boolean;
+  level: AlertLevel;
+  headline: string;
+  guidance: string;
 }
