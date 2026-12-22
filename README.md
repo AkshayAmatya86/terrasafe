@@ -32,3 +32,5 @@ TerraSafe is an educational prototype, not an official disaster-warning system. 
 ---
 
 **Explore TerraSafe:** [https://terrasafe.ai.studio/](https://terrasafe.ai.studio/)
+
+AI Assistance : ** Google AI Studio ** 
